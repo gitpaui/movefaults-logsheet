@@ -12,7 +12,7 @@ const EQ_ROWS = [
   ['antennaHeight',  'Antenna height (m)',   null]
 ];
 const SYSTEM_ITEMS = [
-  ['receiver', 'Receiver'], ['solarChargerController', 'Solar charger / Controller'],
+  ['receiver', 'Receiver'], ['solarChargerController', 'Solar Charge Controller'],
   ['exhaustFan', 'Exhaust fan'], ['indicatorLight', 'Indicator light']
 ];
 // Check sections done twice: once upon arrival, once before leaving
@@ -423,7 +423,7 @@ async function showHome() {
       </div>
       <button class="btn" id="approvals">Review logsheets</button>
     </div>` : ''}
-    <button class="btn ${isApprover() ? 'ghost' : ''}" id="new">New Log Sheet</button>
+    <button class="btn ${isApprover() ? 'ghost' : ''}" id="new">New Logsheet</button>
     <div class="stats">
       <div class="stat"><b>${queued.length}</b><span>waiting to sync</span></div>
       <div class="stat"><b>${sent.length}</b><span>waiting for approval</span></div>
@@ -441,7 +441,7 @@ async function showHome() {
     </div>` : ''}
     <div class="card">
       <div class="between"><h2 style="margin:0">Drafts on this device</h2><span class="pill">${drafts.length}</span></div>
-      ${drafts.length ? drafts.map(draftCard).join('') : '<p class="muted">No drafts. Tap New Log Sheet to start one.</p>'}
+      ${drafts.length ? drafts.map(draftCard).join('') : '<p class="muted">No drafts. Tap New Logsheet to start one.</p>'}
     </div>
     ${sent.length ? `
     <div class="card">
@@ -798,7 +798,7 @@ function showForm(d) {
   S.screen = 'form';
   document.body.classList.remove('wide');
   const st = d.prefill;
-  const submitLabel = d.status === 'Draft' ? 'Submit Log Sheet' : 'Submit changes';
+  const submitLabel = d.status === 'Draft' ? 'Submit Logsheet' : 'Submit changes';
   $app.innerHTML = `
     <div class="between">
       <button class="btn small ghost" id="back">← Home</button>
