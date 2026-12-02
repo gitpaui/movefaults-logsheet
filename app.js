@@ -12,9 +12,12 @@ const EQ_ROWS = [
   ['antennaHeight',  'Antenna height (m)',   null]
 ];
 const SYSTEM_ITEMS = [
-  ['receiver', 'Receiver'], ['solarCharger', 'Solar charger'], ['controller', 'Controller'],
+  ['receiver', 'Receiver'], ['solarChargerController', 'Solar charger / Controller'],
   ['exhaustFan', 'Exhaust fan'], ['indicatorLight', 'Indicator light']
 ];
+// Check sections done twice: once upon arrival, once before leaving
+const CHECK_KEYS = ['system', 'power', 'network', 'receiverConfig', 'ftp'];
+const PARTS = [['arrival', 'Upon arrival'], ['leaving', 'Before leaving']];
 const CHARGERS = ['AC', 'DC', 'AC/DC', 'Solar'];
 const SESSIONS = ['01S_01H', '30S_01H'];
 const STATION_STATUSES = ['Active', 'Under Maintenance', 'Decommissioned', 'Archived'];
@@ -150,7 +153,7 @@ async function pullMine(items) {
       if (it.status === 'Approved') continue;          // removed by the user: stay hidden while approved
       delete hidden[it.id]; hiddenChanged = true;       // sent back or edited again: show it again
     }
-    if (ld && ld.tsFixed && ld.serverVersion === it.version && ld.status === it.status && (ld.pdfUrl || '') === it.pdfUrl) continue;
+    if (ld && ld.tsFixed === 2 && ld.serverVersion === it.version && ld.status === it.status && (ld.pdfUrl || '') === it.pdfUrl) continue;
     const x = it.data || {};
     const st = S.stations.find(s => s.code === x.siteCode) || {};
     const d = Object.assign({}, x, {
@@ -161,8 +164,10 @@ async function pullMine(items) {
       createdBy: x.createdBy,
       owner: curUser(),
       createdAt: x.createdAt || Date.now(),
-      updatedAt: x.updatedAt || serverTime(it.submittedAt) || (ld && ld.updatedAt) || Date.now(),
-      tsFixed: true,
+      updatedAt: x.updatedAt || it.submittedAtMs || (ld && ld.updatedAt) || 0,
+      submittedAtMs: it.submittedAtMs || 0, approvedAtMs: it.approvedAtMs || 0, returnedAtMs: it.returnedAtMs || 0,
+      approveComment: it.approveComment || '',
+      tsFixed: 2,
       prefill: ld && ld.prefill ? ld.prefill : Object.assign({}, st, x.siteMetaDataSnapshot || {}),
       pdfUrl: it.pdfUrl, pdfDownload: it.pdfDownload, approvedBy: it.approvedBy,
       returnComment: it.returnComment, returnedBy: it.returnedBy,
@@ -179,15 +184,15 @@ async function refreshStatuses() {
   if (!navigator.onLine || !tokenValid()) return;
   try {
     const known = {};
-    const tsFixed = await kvGet('tsfix1');
+    const tsFixed = await kvGet('tsfix2');
     const hidden = (await kvGet('hidden')) || {};
     Object.keys(hidden).forEach(id => { known[id] = hidden[id]; });
     (await draftsAll()).forEach(d => {
-      if (d.serverVersion && (tsFixed || d.tsFixed)) known[d.id] = d.serverVersion + '|' + d.status + '|' + (d.pdfUrl || '');
+      if (d.serverVersion && d.tsFixed === 2) known[d.id] = d.serverVersion + '|' + d.status + '|' + (d.pdfUrl || '');
     });
     const hideApproved = Object.keys((await kvGet('hiddenArchive')) || {});
     const r = await api('refresh', { known: known, hideApproved: hideApproved });
-    if (!tsFixed) await kvSet('tsfix1', true); // one call; only changed logsheets come back
+    if (!tsFixed) await kvSet('tsfix2', true); // one call; only changed logsheets come back
     await pullMine(r.mine);
     if (isApprover()) {
       S.approvals = r.approvals;
@@ -212,8 +217,7 @@ function buildPayload(d, photos) {
   const p = d.prefill || {};
   return {
     id: d.id, siteCode: d.siteCode, createdBy: d.createdBy, createdAt: d.createdAt, updatedAt: d.updatedAt,
-    visit: d.visit, equipment: d.equipment, system: d.system, power: d.power,
-    network: d.network, receiverConfig: d.receiverConfig, ftp: d.ftp, download: d.download,
+    visit: d.visit, equipment: d.equipment, arrival: d.arrival, leaving: d.leaving, download: d.download,
     notes: d.notes, contact: d.contact, stationStatusAfter: d.stationStatusAfter,
     mismatches: d.mismatches,
     siteMetaDataSnapshot: {
@@ -243,6 +247,7 @@ async function syncOne(d) {
   d.status = 'Submitted';
   d.serverVersion = r.version;
   d.syncedAt = Date.now();
+  d.submittedAtMs = r.submittedAtMs || d.syncedAt; d.approvedAtMs = 0; d.returnedAtMs = 0; d.tsFixed = 2;
   d.syncError = '';
   await draftPut(d);
 }
@@ -367,13 +372,23 @@ function approvedArchiveCard() {
 }
 
 /* ---------- Home ---------- */
+// Draft and waiting-to-sync: when it was last edited here. Sent logsheets: the server's submitted and approved times only.
+function cardTimes(d) {
+  if (['Draft', 'Queued'].includes(d.status) || !d.submittedAtMs) return 'Edited ' + fmtDate(d.updatedAt);
+  let t = 'Submitted ' + fmtDate(d.submittedAtMs);
+  if (d.status === 'Approved' && d.approvedAtMs) t += ' · Approved ' + fmtDate(d.approvedAtMs);
+  if (d.status === 'Returned' && d.returnedAtMs) t += ' · Returned ' + fmtDate(d.returnedAtMs);
+  return t;
+}
+
 function draftCard(d) {
   const label = { Draft: 'Draft', Queued: 'Waiting to sync', Submitted: 'Waiting for approval', Returned: 'Returned', Approved: 'Approved' }[d.status] || d.status;
   return `
     <button class="list-item" data-open="${esc(d.id)}">
       <div class="between"><b>${esc(d.siteCode)}</b><span class="pill st-${esc(d.status)}">${esc(label)}${d.serverVersion ? ' v' + d.serverVersion : ''}</span></div>
       <div class="muted">${esc(d.visit.address || '')}</div>
-      <div class="muted">Visit: ${esc((d.visit.datetime || '').replace('T', ' '))} · Edited ${esc(fmtDate(d.updatedAt))}</div>
+      <div class="muted">Visit: ${esc((d.visit.datetime || '').replace('T', ' '))}</div>
+      <div class="muted">${esc(cardTimes(d))}</div>
       ${d.syncError ? `<div class="msg err">Not sent yet: ${esc(d.syncError)}</div>` : ''}
 
       ${d.status === 'Returned' && d.returnComment ? `<div class="msg err">${esc(d.returnedBy || 'Approver')}: ${esc(d.returnComment)}</div>` : ''}
@@ -382,6 +397,7 @@ function draftCard(d) {
 
 async function showHome() {
   S.draft = null; S.screen = 'home';
+  document.body.classList.remove('wide');
   document.body.classList.remove('login-mode');
   const all = (await draftsAll()).sort((a, b) => b.updatedAt - a.updatedAt);
   const drafts = all.filter(d => d.status === 'Draft');
@@ -503,6 +519,7 @@ function showPicker() {
     return;
   }
   S.screen = 'picker';
+  document.body.classList.remove('wide');
   $app.innerHTML = `
     <button class="btn small ghost" id="back">← Back</button>
     <div class="card" style="margin-top:12px">
@@ -540,13 +557,33 @@ function powerPrefill(power) {
   };
 }
 
-function defaultSections(st) {
+function defaultChecks(st) {
   return {
-    system: { receiver: yn(), solarCharger: yn(), controller: yn(), exhaustFan: yn(), indicatorLight: yn() },
+    system: { receiver: yn(), solarChargerController: yn(), exhaustFan: yn(), indicatorLight: yn() },
     power: powerPrefill(st.power),
     network: { router: yn(), simReplaced: yn(), loadSufficient: yn() },
     receiverConfig: { logging: yn(), sdCard: { level: '', remarks: '' }, navPosition: { level: '', remarks: '' } },
-    ftp: { phivolcs: yn(), namria: yn() },
+    ftp: { phivolcs: yn(), namria: yn() }
+  };
+}
+// Older logsheets had one set of checks and separate solar charger / controller rows
+function legacyChecks(d) {
+  const set = {};
+  CHECK_KEYS.forEach(k => { if (d[k]) set[k] = d[k]; });
+  const sys = set.system;
+  if (sys && !sys.solarChargerController && (sys.solarCharger || sys.controller)) {
+    const a = sys.solarCharger || {}, b = sys.controller || {};
+    sys.solarChargerController = {
+      ok: a.ok === 'No' || b.ok === 'No' ? 'No' : (a.ok || b.ok || ''),
+      remarks: [a.remarks, b.remarks].filter(Boolean).join(' / ')
+    };
+  }
+  return set;
+}
+function defaultSections(st) {
+  return {
+    arrival: defaultChecks(st),
+    leaving: defaultChecks(st),
     download: { sessions: [], details: { '01S_01H': '', '30S_01H': '' }, other: '' },
     notes: '',
     contact: { person: '', number: '', designation: '', email: '' },
@@ -555,8 +592,17 @@ function defaultSections(st) {
 }
 
 function ensureShape(d) {
+  if (!d.arrival && d.system) {               // older logsheet: its one set of checks becomes "upon arrival"
+    d.arrival = legacyChecks(d);
+    CHECK_KEYS.forEach(k => { delete d[k]; });
+  }
   const defs = defaultSections(d.prefill || {});
   Object.keys(defs).forEach(k => { if (d[k] == null) d[k] = defs[k]; });
+  PARTS.forEach(([p]) => {
+    const dc = defaultChecks(d.prefill || {});
+    CHECK_KEYS.forEach(k => { if (d[p][k] == null) d[p][k] = dc[k]; });
+    if (!d[p].system.solarChargerController) d[p].system.solarChargerController = yn();
+  });
   if (!d.mismatches) d.mismatches = [];
   if (!d.download.details) d.download.details = { '01S_01H': '', '30S_01H': '' };
   return d;
@@ -607,7 +653,7 @@ const text = (path, val, ph, type) =>
 const photoBox = group => `
   <div class="photos">
     <div class="thumbs" id="thumbs-${group}"></div>
-    <label class="addphoto">+ Add photo<input type="file" accept="image/*" multiple data-photo="${group}" hidden></label>
+    <label class="addphoto">+ Upload from device<input type="file" accept=".jpg,.jpeg,.png,.heic,.heif,.webp" multiple data-photo="${group}" hidden></label>
   </div>`;
 const ynItem = (base, label, obj, photoGroup) => `
   <div class="item">
@@ -623,9 +669,52 @@ const lvlItem = (base, label, obj) => `
     ${text(base + '.remarks', obj.remarks, 'Remarks')}
   </div>`;
 
+function checksForm(d, p, title) {
+  const c = d[p], leaving = p === 'leaving';
+  return `
+    <div class="part-head"><h2>${title}</h2>
+      ${leaving ? '<button type="button" class="btn small ghost" id="copyArrival">Same as upon arrival</button>' : ''}</div>
+    <div class="card">
+      <h3>System check</h3>
+      <p class="muted" style="margin-top:0">Are the following functional?</p>
+      ${SYSTEM_ITEMS.map(([k, label]) => ynItem(p + '.system.' + k, label, c.system[k])).join('')}
+    </div>
+    <div class="card">
+      <h3>Power source check</h3>
+      <div class="item">
+        <div class="item-label">Battery</div>
+        ${choice(p + '.power.battery', ['With battery', 'Without battery'], c.power.battery)}
+        ${text(p + '.power.batteryStatus', c.power.batteryStatus, 'Battery status (e.g. 12.6 V, good)')}
+      </div>
+      <div class="item">
+        <div class="item-label">Charger type — tick all that apply</div>
+        ${multi(p + '.power.charger', CHARGERS, c.power.charger)}
+        ${text(p + '.power.chargerStatus', c.power.chargerStatus, 'Charger status')}
+      </div>
+    </div>
+    <div class="card">
+      <h3>Network connectivity check</h3>
+      ${ynItem(p + '.network.router', 'Router functional?', c.network.router)}
+      ${ynItem(p + '.network.simReplaced', 'SIM replacement done?', c.network.simReplaced, leaving ? 'simReplaced' : '')}
+      ${ynItem(p + '.network.loadSufficient', 'Prepaid load sufficient?', c.network.loadSufficient, leaving ? 'loadSufficient' : '')}
+    </div>
+    <div class="card">
+      <h3>Receiver configuration check</h3>
+      ${ynItem(p + '.receiverConfig.logging', 'Is the unit logging?', c.receiverConfig.logging)}
+      ${lvlItem(p + '.receiverConfig.sdCard', 'SD card storage indicator', c.receiverConfig.sdCard)}
+      ${lvlItem(p + '.receiverConfig.navPosition', 'Navigated position indicator', c.receiverConfig.navPosition)}
+    </div>
+    <div class="card">
+      <h3>FTP push test</h3>
+      ${ynItem(p + '.ftp.phivolcs', 'PHIVOLCS passed?', c.ftp.phivolcs)}
+      ${ynItem(p + '.ftp.namria', 'NAMRIA passed?', c.ftp.namria)}
+    </div>`;
+}
+
 /* ---------- Save + mismatch ---------- */
 let saveTimer;
 function scheduleSave() {
+  S.dirty = true;
   const el = document.getElementById('saved');
   if (el) el.textContent = 'Saving...';
   clearTimeout(saveTimer);
@@ -633,7 +722,8 @@ function scheduleSave() {
 }
 async function saveNow() {
   clearTimeout(saveTimer);
-  if (!S.draft) return;
+  if (!S.draft || !S.dirty) return;   // opening and closing a logsheet does not count as an edit
+  S.dirty = false;
   S.draft.updatedAt = Date.now();
   await draftPut(S.draft);
   const el = document.getElementById('saved');
@@ -699,7 +789,9 @@ async function renderThumbs(group) {
 /* ---------- Form ---------- */
 function showForm(d) {
   S.draft = ensureShape(d);
+  S.dirty = false;
   S.screen = 'form';
+  document.body.classList.remove('wide');
   const st = d.prefill;
   const submitLabel = d.status === 'Draft' ? 'Submit Log Sheet' : 'Submit changes';
   $app.innerHTML = `
@@ -710,7 +802,7 @@ function showForm(d) {
     ${d.status === 'Submitted' ? `<div class="banner" style="margin-top:12px">Submitted as v${d.serverVersion || 1}. Changes save on this device; tap <b>Submit changes</b> to send them for approval again.</div>` : ''}
     ${d.status === 'Queued' ? `<div class="banner" style="margin-top:12px">Waiting to sync. Edits you make now will be included when it sends.</div>` : ''}
     ${d.status === 'Returned' ? `<div class="banner danger" style="margin-top:12px"><b>Returned by ${esc(d.returnedBy || 'approver')}:</b> ${esc(d.returnComment || '')}<br>Make the changes, then tap <b>Submit changes</b>.</div>` : ''}
-    ${d.status === 'Approved' ? `<div class="banner ok" style="margin-top:12px"><b>Approved${d.approvedBy ? ' by ' + esc(d.approvedBy) : ''}.</b> ${!d.pdfUrl ? 'PDF is being prepared.' : ''}${d.pdfUrl ? `<a href="${esc(d.pdfUrl)}" target="_blank" rel="noopener">Open PDF</a>${d.pdfDownload ? ` · <a href="${esc(d.pdfDownload)}">Download PDF</a>` : ''}.` : ''} Submitting changes sends it for approval again.</div>` : ''}
+    ${d.status === 'Approved' ? `<div class="banner ok" style="margin-top:12px"><b>Approved${d.approvedBy ? ' by ' + esc(d.approvedBy) : ''}.</b> ${!d.pdfUrl ? 'PDF is being prepared.' : ''}${d.pdfUrl ? `<a href="${esc(d.pdfUrl)}" target="_blank" rel="noopener">Open PDF</a>${d.pdfDownload ? ` · <a href="${esc(d.pdfDownload)}">Download PDF</a>` : ''}.` : ''} Submitting changes sends it for approval again.${d.approveComment ? `<div style="margin-top:6px"><b>${esc(d.approvedBy || 'Approver')}'s comment:</b> ${esc(d.approveComment)}</div>` : ''}</div>` : ''}
 
     <div class="card" style="margin-top:12px">
       <h3>A. Visit details</h3>
@@ -746,48 +838,10 @@ function showForm(d) {
       ${choice('equipment.powerFailure', ['Yes', 'No'], d.equipment.powerFailure)}
     </div>
 
-    <div class="card">
-      <h3>C. System check</h3>
-      <p class="muted" style="margin-top:0">Are the following functional?</p>
-      ${SYSTEM_ITEMS.map(([k, label]) => ynItem('system.' + k, label, d.system[k])).join('')}
-    </div>
+    ${PARTS.map(([p, title], n) => checksForm(d, p, (n ? 'D. ' : 'C. ') + title)).join('')}
 
     <div class="card">
-      <h3>D. Power source check</h3>
-      <div class="item">
-        <div class="item-label">Battery</div>
-        ${choice('power.battery', ['With battery', 'Without battery'], d.power.battery)}
-        ${text('power.batteryStatus', d.power.batteryStatus, 'Battery status (e.g. 12.6 V, good)')}
-      </div>
-      <div class="item">
-        <div class="item-label">Charger type — tick all that apply</div>
-        ${multi('power.charger', CHARGERS, d.power.charger)}
-        ${text('power.chargerStatus', d.power.chargerStatus, 'Charger status')}
-      </div>
-    </div>
-
-    <div class="card">
-      <h3>E. Network connectivity check</h3>
-      ${ynItem('network.router', 'Router functional?', d.network.router)}
-      ${ynItem('network.simReplaced', 'SIM replacement done?', d.network.simReplaced, 'simReplaced')}
-      ${ynItem('network.loadSufficient', 'Prepaid load sufficient?', d.network.loadSufficient, 'loadSufficient')}
-    </div>
-
-    <div class="card">
-      <h3>F. Receiver configuration check</h3>
-      ${ynItem('receiverConfig.logging', 'Is the unit logging?', d.receiverConfig.logging)}
-      ${lvlItem('receiverConfig.sdCard', 'SD card storage indicator', d.receiverConfig.sdCard)}
-      ${lvlItem('receiverConfig.navPosition', 'Navigated position indicator', d.receiverConfig.navPosition)}
-    </div>
-
-    <div class="card">
-      <h3>G. FTP push test</h3>
-      ${ynItem('ftp.phivolcs', 'PHIVOLCS passed?', d.ftp.phivolcs)}
-      ${ynItem('ftp.namria', 'NAMRIA passed?', d.ftp.namria)}
-    </div>
-
-    <div class="card">
-      <h3>H. Data downloading</h3>
+      <h3>E. Data downloading</h3>
       <div class="item">
         <div class="item-label">Logging sessions downloaded</div>
         ${multi('download.sessions', SESSIONS, d.download.sessions)}
@@ -804,12 +858,12 @@ function showForm(d) {
     </div>
 
     <div class="card">
-      <h3>I. Notes</h3>
+      <h3>F. Notes</h3>
       <textarea data-path="notes" rows="5" placeholder="Findings and recommendations">${esc(d.notes)}</textarea>
     </div>
 
     <div class="card">
-      <h3>J. Contact person</h3>
+      <h3>G. Contact person</h3>
       <label>Name</label>${text('contact.person', d.contact.person)}
       <label>Contact number</label>${text('contact.number', d.contact.number, '', 'tel')}
       <label>Designation</label>${text('contact.designation', d.contact.designation)}
@@ -817,12 +871,12 @@ function showForm(d) {
     </div>
 
     <div class="card">
-      <h3>K. Site photos</h3>
+      <h3>H. Site photos</h3>
       ${photoBox('sitePhotos')}
     </div>
 
     <div class="card">
-      <h3>L. Submit</h3>
+      <h3>I. Submit</h3>
       <label>Station status after visit</label>
       <select data-path="stationStatusAfter">
         <option value="">Choose...</option>
@@ -839,10 +893,17 @@ function showForm(d) {
   /* navigation */
   document.getElementById('back').onclick = async () => { await saveNow(); showHome(); };
   document.getElementById('toTop').onclick = () => window.scrollTo({ top: 0, behavior: 'smooth' });
+  document.getElementById('copyArrival').onclick = async () => {
+    if (!confirm('Copy every "Upon arrival" answer into "Before leaving"? Answers already in "Before leaving" are replaced.')) return;
+    S.draft.leaving = JSON.parse(JSON.stringify(S.draft.arrival));
+    S.dirty = true; await saveNow();
+    const y = window.scrollY; showForm(S.draft); window.scrollTo(0, y);
+  };
   document.getElementById('del').onclick = async () => {
     const extra = ['Submitted', 'Returned', 'Approved'].includes(d.status) ? ' The copy already sent to the server stays.' : '';
     if (!confirm('Delete this logsheet from the device? This cannot be undone.' + extra)) return;
     for (const p of await photosFor(d.id)) await photoDel(p.id);
+    S.dirty = false;
     await draftDel(d.id);
     showHome();
   };
@@ -852,6 +913,7 @@ function showForm(d) {
     S.draft.status = 'Queued';
     S.draft.queuedAt = Date.now();
     S.draft.syncError = '';
+    S.dirty = true;
     await saveNow();
     showHome();
     syncAll();
@@ -917,6 +979,7 @@ function showForm(d) {
 /* ---------- Approvals (Approver role) ---------- */
 async function showApprovals() {
   S.screen = 'approvals';
+  document.body.classList.remove('wide');
   $app.innerHTML = `
     <button class="btn small ghost" id="back">← Home</button>
     <div class="card" style="margin-top:12px">
@@ -946,19 +1009,37 @@ async function showApprovals() {
   box.querySelectorAll('[data-review]').forEach(b => b.onclick = () => showReview(S.approvals.find(x => x.id === b.dataset.review)));
 }
 
+function checksSummary(c, title, row, ynv, lvv) {
+  c = c || {};
+  const sys = c.system || {}, pw = c.power || {}, net = c.network || {}, rc = c.receiverConfig || {}, ftp = c.ftp || {};
+  return `
+    <div class="part-head"><h2>${esc(title)}</h2></div>
+    <div class="card"><h3>System check</h3>${SYSTEM_ITEMS.map(([k, l]) => row(l, ynv(sys[k]))).join('')}</div>
+    <div class="card"><h3>Power source</h3>
+      ${row('Battery', (pw.battery || '—') + (pw.batteryStatus ? ' · ' + pw.batteryStatus : ''))}
+      ${row('Charger', ((pw.charger || []).join(', ') || '—') + (pw.chargerStatus ? ' · ' + pw.chargerStatus : ''))}
+    </div>
+    <div class="card"><h3>Network</h3>
+      ${row('Router functional', ynv(net.router))}${row('SIM replacement done', ynv(net.simReplaced))}${row('Prepaid load sufficient', ynv(net.loadSufficient))}
+    </div>
+    <div class="card"><h3>Receiver configuration</h3>
+      ${row('Unit logging', ynv(rc.logging))}${row('SD card storage', lvv(rc.sdCard))}${row('Navigated position', lvv(rc.navPosition))}
+    </div>
+    <div class="card"><h3>FTP push test</h3>${row('PHIVOLCS', ynv(ftp.phivolcs))}${row('NAMRIA', ynv(ftp.namria))}</div>`;
+}
+
 function summaryHtml(x) {
   const row = (l, v) => `<div class="sum-row"><span>${esc(l)}</span><b>${esc(v || '—')}</b></div>`;
   const ynv = o => !o ? '—' : (o.ok || '—') + (o.remarks ? ' · ' + o.remarks : '');
   const lvv = o => !o ? '—' : (o.level || '—') + (o.remarks ? ' · ' + o.remarks : '');
   const v = x.visit || {}, eq = x.equipment || {}, b = eq.before || {}, a = eq.after || {};
-  const sys = x.system || {}, pw = x.power || {}, net = x.network || {}, rc = x.receiverConfig || {};
-  const ftp = x.ftp || {}, dl = x.download || {}, ct = x.contact || {};
+  const dl = x.download || {}, ct = x.contact || {};
   const groupName = { sitePhotos: 'Site photo', simReplaced: 'SIM replacement', loadSufficient: 'Prepaid load' };
   return `
-    <div class="card"><h3>A. Visit details</h3>
+    <div class="card"><h3>Visit details</h3>
       ${row('Address', v.address)}${row('Date and time', (v.datetime || '').replace('T', ' '))}${row('Field party', (v.party || []).join(', '))}
     </div>
-    <div class="card"><h3>B. Equipment</h3>
+    <div class="card"><h3>Equipment</h3>
       <table class="eq"><thead><tr><th></th><th>Before</th><th>After</th></tr></thead><tbody>
         ${EQ_ROWS.map(([k, l]) => `<tr><td class="lbl">${l}</td><td>${esc(b[k] || '—')}</td><td>${esc(a[k] || '')}</td></tr>`).join('')}
       </tbody></table>
@@ -967,52 +1048,48 @@ function summaryHtml(x) {
     ${(x.mismatches || []).length ? `<div class="card"><h3>Differences from SiteMetaData</h3>
       ${x.mismatches.map(m => `<div class="sum-row"><span>${esc(m.label)}</span><b class="warn">${esc(m.sitemetadata || '(blank)')} → ${esc(m.field_value || '(blank)')}</b></div>`).join('')}
     </div>` : ''}
-    <div class="card"><h3>C. System check</h3>${SYSTEM_ITEMS.map(([k, l]) => row(l, ynv(sys[k]))).join('')}</div>
-    <div class="card"><h3>D. Power source</h3>
-      ${row('Battery', (pw.battery || '—') + (pw.batteryStatus ? ' · ' + pw.batteryStatus : ''))}
-      ${row('Charger', ((pw.charger || []).join(', ') || '—') + (pw.chargerStatus ? ' · ' + pw.chargerStatus : ''))}
-    </div>
-    <div class="card"><h3>E. Network</h3>
-      ${row('Router functional', ynv(net.router))}${row('SIM replacement done', ynv(net.simReplaced))}${row('Prepaid load sufficient', ynv(net.loadSufficient))}
-    </div>
-    <div class="card"><h3>F. Receiver configuration</h3>
-      ${row('Unit logging', ynv(rc.logging))}${row('SD card storage', lvv(rc.sdCard))}${row('Navigated position', lvv(rc.navPosition))}
-    </div>
-    <div class="card"><h3>G. FTP push test</h3>${row('PHIVOLCS', ynv(ftp.phivolcs))}${row('NAMRIA', ynv(ftp.namria))}</div>
-    <div class="card"><h3>H. Data downloading</h3>${row('Sessions', (dl.sessions || []).join(', '))}${SESSIONS.map(s => row(s + ' details', (dl.details || {})[s])).join('')}${row('Other / remarks', dl.other)}</div>
-    <div class="card"><h3>I. Notes</h3><p style="white-space:pre-wrap;margin:0">${esc(x.notes || '—')}</p></div>
-    <div class="card"><h3>J. Contact person</h3>
+    ${(x.arrival ? PARTS : [['arrival', 'Checks']]).map(([p, title]) => checksSummary(x.arrival ? x[p] : legacyChecks(x), title, row, ynv, lvv)).join('')}
+    <div class="card"><h3>Data downloading</h3>${row('Sessions', (dl.sessions || []).join(', '))}${SESSIONS.map(s => row(s + ' details', (dl.details || {})[s])).join('')}${row('Other / remarks', dl.other)}</div>
+    <div class="card"><h3>Notes</h3><p style="white-space:pre-wrap;margin:0">${esc(x.notes || '—')}</p></div>
+    <div class="card"><h3>Contact person</h3>
       ${row('Name', ct.person)}${row('Number', ct.number)}${row('Designation', ct.designation)}${row('Email', ct.email)}
     </div>
-    <div class="card"><h3>K. Photos</h3>
+    <div class="card"><h3>Photos</h3>
       ${(x.photos || []).length ? `<div class="thumbs">${x.photos.map(p => `
         <a class="thumb" href="${esc(p.url)}" target="_blank" rel="noopener">
           <img src="https://drive.google.com/thumbnail?id=${esc(p.fileId)}&sz=w400" alt="" onerror="this.style.display='none'">
           <span class="up">${esc(groupName[p.group] || p.group)}</span>
         </a>`).join('')}</div>` : '<p class="muted" style="margin:0">No photos.</p>'}
     </div>
-    <div class="card"><h3>L. Station status after visit</h3>${row('Status', x.stationStatusAfter)}</div>`;
+    <div class="card"><h3>Station status after visit</h3>${row('Status', x.stationStatusAfter)}</div>`;
 }
 
 function showReview(it) {
   if (!it) return showApprovals();
   S.screen = 'review';
+  document.body.classList.add('wide');
   $app.innerHTML = `
     <button class="btn small ghost" id="back">← Approvals</button>
-    <div class="card" style="margin-top:12px">
-      <div class="between"><h2 style="margin:0">${esc(it.siteCode)}</h2><span class="pill">v${it.version}</span></div>
-      <p class="muted" style="margin:6px 0 0">Submitted by ${esc(it.submittedBy)} on ${esc(it.submittedAt)}</p>
-    </div>
-    ${summaryHtml(it.data)}
-    <div class="card">
-      <h3>Decision</h3>
-      <button class="btn" id="approve">Approve</button>
-      <label>Comment for the team (required to return)</label>
-      <textarea id="rcomment" rows="3" placeholder="What needs to be fixed?"></textarea>
-      <button class="btn danger" id="return">Return for changes</button>
-      <div class="msg" id="dmsg"></div>
+    <div class="review-grid">
+      <div class="review-main">
+        <div class="card" style="margin-top:12px">
+          <div class="between"><h2 style="margin:0">${esc(it.siteCode)}</h2><span class="pill">v${it.version}</span></div>
+          <p class="muted" style="margin:6px 0 0">Submitted by ${esc(it.submittedBy)} on ${esc(it.submittedAt)}</p>
+        </div>
+        ${summaryHtml(it.data)}
+      </div>
+      <aside class="review-side">
+        <div class="card">
+          <h3>Comments</h3>
+          <textarea id="rcomment" rows="8" placeholder="Notes for the field team. Optional when approving, required when returning."></textarea>
+          <p class="muted" style="margin:6px 0 0">The comment is saved with your decision and shown to the filer.</p>
+          <button class="btn" id="approve">Approve</button>
+          <button class="btn danger" id="return">Return for changes</button>
+          <div class="msg" id="dmsg"></div>
+        </div>
+      </aside>
     </div>`;
-  document.getElementById('back').onclick = showApprovals;
+  document.getElementById('back').onclick = () => { document.body.classList.remove('wide'); showApprovals(); };
   const dmsg = document.getElementById('dmsg');
   const busy = on => ['approve', 'return'].forEach(id => { document.getElementById(id).disabled = on; });
 
@@ -1021,7 +1098,7 @@ function showReview(it) {
     if (!confirm('Approve ' + it.siteCode + ' v' + it.version + '? This creates the PDF.')) return;
     busy(true); dmsg.className = 'msg'; dmsg.textContent = 'Approving and creating the PDF... this can take up to a minute.';
     try {
-      const r = await api('approveLogsheet', { id: it.id, version: it.version });
+      const r = await api('approveLogsheet', { id: it.id, version: it.version, comment: document.getElementById('rcomment').value.trim() });
       dmsg.textContent = 'Approved. The PDF is being prepared and will appear for the team in about a minute.';
       S.approvals = S.approvals.filter(x => x.id !== it.id);
       document.getElementById('approve').textContent = 'Approved';
