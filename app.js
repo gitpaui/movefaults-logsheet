@@ -357,7 +357,7 @@ function pdfLinks(d) {
 }
 
 function approvedArchiveCard() {
-  const list = S.approvedAll || [];
+  const list = (S.approvedAll || []).slice().sort((a, b) => String(b.approvedAt || '').localeCompare(String(a.approvedAt || '')));
   return `
     <div class="card">
       <div class="between"><h2 style="margin:0">Approved logsheets (all)</h2>
@@ -404,7 +404,8 @@ async function showHome() {
   const queued = all.filter(d => d.status === 'Queued');
   const sent = all.filter(d => d.status === 'Submitted');
   const returned = all.filter(d => d.status === 'Returned');
-  const approved = all.filter(d => d.status === 'Approved');
+  const approved = all.filter(d => d.status === 'Approved')
+    .sort((a, b) => (b.approvedAtMs || b.submittedAtMs || b.updatedAt || 0) - (a.approvedAtMs || a.submittedAtMs || a.updatedAt || 0));
   const expired = !tokenValid();
   $app.innerHTML = `
     ${expired ? `<div class="banner">Your session has ended. You can keep filling logsheets offline. <a href="#" id="relog" style="color:inherit;font-weight:700">Log in again</a> to sync.</div>` : ''}
@@ -561,7 +562,7 @@ function defaultChecks(st) {
   return {
     system: { receiver: yn(), solarChargerController: yn(), exhaustFan: yn(), indicatorLight: yn() },
     power: powerPrefill(st.power),
-    network: { router: yn(), simReplaced: yn(), loadSufficient: yn() },
+    network: { router: yn(), simReplaced: yn(), simNumber: '', loadSufficient: yn() },
     receiverConfig: { logging: yn(), sdCard: { level: '', remarks: '' }, navPosition: { level: '', remarks: '' } },
     ftp: { phivolcs: yn(), namria: yn() }
   };
@@ -695,7 +696,11 @@ function checksForm(d, p, title) {
     <div class="card">
       <h3>Network connectivity check</h3>
       ${ynItem(p + '.network.router', 'Router functional?', c.network.router)}
-      ${ynItem(p + '.network.simReplaced', 'SIM replacement done?', c.network.simReplaced, leaving ? 'simReplaced' : '')}
+      ${leaving ? ynItem(p + '.network.simReplaced', 'SIM replacement done?', c.network.simReplaced, 'simReplaced') : ''}
+      <div class="item">
+        <div class="item-label">SIM number</div>
+        ${text(p + '.network.simNumber', c.network.simNumber, leaving ? 'SIM number in the router when leaving' : 'SIM number found upon arrival', 'tel')}
+      </div>
       ${ynItem(p + '.network.loadSufficient', 'Prepaid load sufficient?', c.network.loadSufficient, leaving ? 'loadSufficient' : '')}
     </div>
     <div class="card">
@@ -1020,7 +1025,7 @@ function checksSummary(c, title, row, ynv, lvv) {
       ${row('Charger', ((pw.charger || []).join(', ') || '—') + (pw.chargerStatus ? ' · ' + pw.chargerStatus : ''))}
     </div>
     <div class="card"><h3>Network</h3>
-      ${row('Router functional', ynv(net.router))}${row('SIM replacement done', ynv(net.simReplaced))}${row('Prepaid load sufficient', ynv(net.loadSufficient))}
+      ${row('Router functional', ynv(net.router))}${title === 'Upon arrival' ? '' : row('SIM replacement done', ynv(net.simReplaced))}${row('SIM number', net.simNumber)}${row('Prepaid load sufficient', ynv(net.loadSufficient))}
     </div>
     <div class="card"><h3>Receiver configuration</h3>
       ${row('Unit logging', ynv(rc.logging))}${row('SD card storage', lvv(rc.sdCard))}${row('Navigated position', lvv(rc.navPosition))}
