@@ -424,6 +424,7 @@ async function showHome() {
       <button class="btn" id="approvals">Review logsheets</button>
     </div>` : ''}
     <button class="btn ${isApprover() ? 'ghost' : ''}" id="new">New Logsheet</button>
+    <button class="btn ghost" id="library">Logsheet Library</button>
     <div class="stats">
       <div class="stat"><b>${queued.length}</b><span>waiting to sync</span></div>
       <div class="stat"><b>${sent.length}</b><span>waiting for approval</span></div>
@@ -468,6 +469,7 @@ async function showHome() {
     </div>`;
   document.getElementById('out').onclick = logout;
   document.getElementById('new').onclick = showPicker;
+  document.getElementById('library').onclick = showLibrary;
   const ap = document.getElementById('approvals');
   if (ap) ap.onclick = showApprovals;
   document.getElementById('ref').onclick = async () => {
@@ -1128,6 +1130,83 @@ function showReview(it) {
       dmsg.className = 'msg err'; dmsg.textContent = err.message; busy(false);
     }
   };
+  window.scrollTo(0, 0);
+}
+
+/* ---------- Logsheet Library: every submitted logsheet, read-only, for all users ---------- */
+async function showLibrary() {
+  S.screen = 'library';
+  document.body.classList.remove('wide');
+  $app.innerHTML = `
+    <button class="btn small ghost" id="back">← Home</button>
+    <div class="card" style="margin-top:12px">
+      <h2 style="margin-top:0">Logsheet Library</h2>
+      <p class="muted" style="margin-top:0">Every logsheet sent to the server, newest visit first. Read-only, for reference.</p>
+      <input id="lq" placeholder="Search site code, address, field party or filer" autocomplete="off">
+      <div class="choice" id="lstatus" style="margin-top:10px">
+        ${['All', 'Approved', 'Submitted', 'Returned'].map(x => `<button type="button" data-v="${x}" class="${x === 'All' ? 'on' : ''}">${x}</button>`).join('')}
+      </div>
+      <p class="muted" id="linfo" style="margin:10px 0 0"></p>
+      <div id="llist"><p class="muted">Loading...</p></div>
+    </div>`;
+  document.getElementById('back').onclick = showHome;
+  let list = (await kvGet('library')) || [], status = 'All';
+  const box = document.getElementById('llist'), info = document.getElementById('linfo'), q = document.getElementById('lq');
+  const draw = () => {
+    const t = norm(q.value);
+    const rows = list.filter(x => (status === 'All' || x.status === status) &&
+      (!t || norm([x.siteCode, x.address, x.party, x.submittedBy].join(' ')).includes(t)));
+    box.innerHTML = rows.length ? rows.slice(0, 200).map(x => `
+      <button class="list-item" data-lib="${esc(x.id)}">
+        <div class="between"><b>${esc(x.siteCode)}</b><span class="pill st-${esc(x.status)}">${esc(x.status)} v${x.version}</span></div>
+        <div class="muted">${esc(x.address || '')}</div>
+        <div class="muted">Visit: ${esc(x.visit)} · ${esc(x.party)}</div>
+        <div class="muted">Submitted ${esc(fmtDate(x.submittedAtMs))}${x.approvedAtMs ? ' · Approved by ' + esc(x.approvedBy) + ' ' + esc(fmtDate(x.approvedAtMs)) : ''}</div>
+      </button>
+      ${x.status === 'Approved' ? pdfLinks(x) : ''}`).join('') + (rows.length > 200 ? '<p class="muted">Showing the first 200. Search to narrow down.</p>' : '')
+      : '<p class="muted">No logsheets match.</p>';
+    box.querySelectorAll('[data-lib]').forEach(b => b.onclick = () => showLibraryItem(list.find(x => x.id === b.dataset.lib)));
+  };
+  q.addEventListener('input', draw);
+  document.getElementById('lstatus').querySelectorAll('button').forEach(b => b.onclick = () => {
+    status = b.dataset.v;
+    document.querySelectorAll('#lstatus button').forEach(x => x.classList.toggle('on', x === b));
+    draw();
+  });
+  draw();
+  if (!navigator.onLine || !tokenValid()) { info.textContent = list.length ? 'Offline: showing the list saved on this device.' : 'Connect to signal to load the library.'; return; }
+  info.textContent = 'Updating...';
+  try {
+    const r = await api('listAll');
+    list = r.items; await kvSet('library', list);
+    if (S.screen !== 'library') return;
+    info.textContent = list.length + ' logsheets';
+    draw();
+  } catch (err) {
+    if (err.message === 'Session expired') { await markExpired(); return showLogin('Session ended. Log in to open the library.'); }
+    info.textContent = 'Could not update: ' + err.message + (list.length ? ' Showing the saved list.' : '');
+  }
+}
+
+async function showLibraryItem(x) {
+  if (!x) return showLibrary();
+  S.screen = 'libitem';
+  $app.innerHTML = `
+    <button class="btn small ghost" id="back">← Library</button>
+    <div class="card" style="margin-top:12px">
+      <div class="between"><h2 style="margin:0">${esc(x.siteCode)}</h2><span class="pill st-${esc(x.status)}">${esc(x.status)} v${x.version}</span></div>
+      <p class="muted" style="margin:6px 0 0">Submitted by ${esc(x.submittedBy)} ${esc(fmtDate(x.submittedAtMs))}${x.approvedAtMs ? ' · Approved by ' + esc(x.approvedBy) + ' ' + esc(fmtDate(x.approvedAtMs)) : ''}</p>
+      ${x.status === 'Approved' ? pdfLinks(x) : ''}
+    </div>
+    <div id="ldetail"><p class="muted" style="color:#fff">Loading...</p></div>`;
+  document.getElementById('back').onclick = showLibrary;
+  const box = document.getElementById('ldetail');
+  try {
+    const r = await api('getLogsheet', { id: x.id });
+    if (S.screen === 'libitem') box.innerHTML = summaryHtml(r.data || {});
+  } catch (err) {
+    box.innerHTML = `<div class="card"><p class="msg err">${esc(navigator.onLine ? err.message : 'Opening a logsheet needs signal.')}</p></div>`;
+  }
   window.scrollTo(0, 0);
 }
 

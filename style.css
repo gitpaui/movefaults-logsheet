@@ -203,3 +203,5 @@ body.wide main { max-width: 1180px; }
 .part-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 22px 2px 8px; }
 .part-head h2 { margin: 0; color: #fff; font-size: 20px; letter-spacing: .5px; border-left: 4px solid var(--teal); padding-left: 10px; }
 .part-head .btn { color: var(--teal); border-color: var(--teal); }
+
+#library { margin-top: 10px; }
